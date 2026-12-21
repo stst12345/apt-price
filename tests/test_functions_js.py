@@ -282,6 +282,10 @@ def main():
     check("리센츠 전세", live_map["jamsil-ricenz"]["jeonse"], 15500)
     check("리센츠 매매", live_map["jamsil-ricenz"]["sale"], 30000)
     check("실거래 매칭 없음 → 빈 맵", fjs("F.buildLiveMap('11710', [], [], '2026-12')"), {})
+    alias_map = fjs("F.buildLiveMap('11560', [{aptNm:'시범', dealAmount:'235,000', excluUseAr:'114.0', floor:'5', dealYear:2026, dealMonth:11, dealDay:3}], [], '2026-11')")
+    check("별칭 매칭(여의도시범 ← 시범)", list(alias_map.keys()), ["yeouido-sibeom"])
+    alias_map2 = fjs("F.buildLiveMap('11680', [{aptNm:'럭키(963)', dealAmount:'260,000', excluUseAr:'84.0', floor:'5', dealYear:2026, dealMonth:11, dealDay:3}], [], '2026-11')")
+    check("별칭 매칭(역삼럭키 ← 럭키(963))", list(alias_map2.keys()), ["yeoksam-lucky"])
     partial = fjs("F.buildLiveMap('11710', [{aptNm:'잠실엘스', dealAmount:'31,500', excluUseAr:'84.0', floor:'12', dealYear:2026, dealMonth:10, dealDay:3}], [], '2026-10')")
     check("매매만 있으면 jeonse null", partial["jamsil-els"]["jeonse"], None)
 

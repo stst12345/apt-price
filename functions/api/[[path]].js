@@ -322,8 +322,10 @@ export function buildLiveMap(sigunguCode, tradeItems, rentItems, ym) {
       const a = Number(it.excluUseAr);
       return Number.isFinite(a) && Math.abs(a - c.area) <= band;
     };
-    const trades = (tradeItems || []).filter((it) => nameMatches(it.aptNm, c.name) && inBand(it));
-    const rentsAll = (rentItems || []).filter((it) => nameMatches(it.aptNm, c.name) && inBand(it));
+    const matchNames = [c.name].concat(Array.isArray(c.aliases) ? c.aliases : []);
+    const nameHit = (it) => matchNames.some((n) => nameMatches(it.aptNm, n));
+    const trades = (tradeItems || []).filter((it) => nameHit(it) && inBand(it));
+    const rentsAll = (rentItems || []).filter((it) => nameHit(it) && inBand(it));
     const jeonse = rentsAll.filter((it) => {
       const mr = parseAmount(it.monthlyRent);
       return mr === null || mr === 0;
@@ -457,24 +459,20 @@ export async function getPriceMap(env, sigunguCode, ym, nowMs) {
       const day = kstDayKey(nowMs);
       const used = await getApiCalls(env, day);
       if (used < RTMS_DAILY_BUDGET) {
-        const trade = await fetchRtmsAll(env, RTMS_TRADE_URL, sigunguCode, ym);
-        let calls = trade.calls || 1;
-        if (trade.ok) {
-          const rent = await fetchRtmsAll(env, RTMS_RENT_URL, sigunguCode, ym);
-          calls += rent.calls || 1;
-          await addApiCalls(env, day, calls);
-          if (rent.ok) {
-            const map = buildLiveMap(sigunguCode, trade.items, rent.items, ym);
-            const expiresAt = utcIso(nowMs + CACHE_TTL_SEC * 1000);
-            await writeLiveStatus(env, true, null, nowMs);
-            await savePriceCache(env, key, sigunguCode, ym, 'rtms', map, nowMs, expiresAt);
-            return { source: 'rtms', map, hit: false, fetchedAt: utcIso(nowMs), expiresAt };
-          }
-          await writeLiveStatus(env, false, rent.error, nowMs);
-        } else {
-          await addApiCalls(env, day, calls);
-          await writeLiveStatus(env, false, trade.error, nowMs);
+        const [trade, rent] = await Promise.all([
+          fetchRtmsAll(env, RTMS_TRADE_URL, sigunguCode, ym),
+          fetchRtmsAll(env, RTMS_RENT_URL, sigunguCode, ym),
+        ]);
+        const calls = (trade.calls || 1) + (rent.calls || 1);
+        await addApiCalls(env, day, calls);
+        if (trade.ok && rent.ok) {
+          const map = buildLiveMap(sigunguCode, trade.items, rent.items, ym);
+          const expiresAt = utcIso(nowMs + CACHE_TTL_SEC * 1000);
+          await writeLiveStatus(env, true, null, nowMs);
+          await savePriceCache(env, key, sigunguCode, ym, 'rtms', map, nowMs, expiresAt);
+          return { source: 'rtms', map, hit: false, fetchedAt: utcIso(nowMs), expiresAt };
         }
+        await writeLiveStatus(env, false, trade.ok ? rent.error : trade.error, nowMs);
       } else {
         // 일일 예산 소진: 샘플을 캐시에 쓰지 않고 비워 둔다(다음 날 다시 실거래 시도)
         return { source: 'budget', map: {}, hit: false, fetchedAt: null, expiresAt: null };
@@ -650,23 +648,12 @@ async function handleComplexes(url) {
   return json({ ok: true, dataMode: 'sample', count: items.length, items });
 }
 
-async function handleComplex(env, id, debug = false, debugYm = '') {
+async function handleComplex(env, id) {
   const c = COMPLEX_BY_ID.get(id);
   if (!c) return jsonError(404, 'not_found', '단지를 찾을 수 없습니다.');
   const nowMs = Date.now();
   const months = lastMonths(kstYm(nowMs), LIVE_TREND_MONTHS);
-  let debugInfo = null;
-  if (debug) {
-    const ym = /^\d{4}-\d{2}$/.test(debugYm) ? debugYm : months[months.length - 1];
-    const tr = await fetchRtmsAll(env, RTMS_TRADE_URL, c.sigungu_code, ym);
-    const rn = await fetchRtmsAll(env, RTMS_RENT_URL, c.sigungu_code, ym);
-    debugInfo = {
-      ym, sigungu: c.sigungu_code, trade: { ok: tr.ok, error: tr.error || null, totalCount: tr.totalCount, items: (tr.items || []).length, sample: (tr.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, dealAmount: x.dealAmount })) },
-      rent: { ok: rn.ok, error: rn.error || null, totalCount: rn.totalCount, items: (rn.items || []).length, sample: (rn.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, deposit: x.deposit, monthlyRent: x.monthlyRent })) },
-      buildKeys: Object.keys(buildLiveMap(c.sigungu_code, tr.items || [], rn.items || [], ym)),
-    };
-  }
-  const results = await mapPool(months, (ym) => getPriceMap(env, c.sigungu_code, ym, nowMs), 3);
+  const results = await mapPool(months, (ym) => getPriceMap(env, c.sigungu_code, ym, nowMs), 6);
   const liveMaps = {};
   const cacheRows = [];
   let hits = 0;
@@ -720,7 +707,6 @@ async function handleComplex(env, id, debug = false, debugYm = '') {
       active: Number(st.live_active) === 1,
       lastError: st.last_error || null,
     },
-    ...(debugInfo ? { debug: debugInfo } : {}),
   });
 }
 
@@ -984,7 +970,7 @@ export async function onRequest(context) {
       if (full === 'health') return await handleHealth(env);
       if (full === 'config') return await handleConfig(env);
       if (full === 'complexes') return await handleComplexes(url);
-      if (full.startsWith('complex/')) return await handleComplex(env, decodeURIComponent(full.slice('complex/'.length)), url.searchParams.get('debug') === '1', url.searchParams.get('ym') || '');
+      if (full.startsWith('complex/')) return await handleComplex(env, decodeURIComponent(full.slice('complex/'.length)));
       if (full === 'news') return await handleNews(request, env, url);
       if (full === 'popular') return await handlePopular(env);
       if (full === 'reviews') return await handleReviewsList(env, url);
