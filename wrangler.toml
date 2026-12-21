@@ -6,7 +6,7 @@ pages_build_output_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "apt-price-db"
-database_id = "REPLACE_WITH_APT_PRICE_DB_ID"
+database_id = "85fbca21-8e64-4d1b-a50b-e957282b6a40"
 
 # 비밀값은 Pages production secret으로만 둔다(저장소·클라이언트에 없음):
 #   DATA_GO_KR_API_KEY (국토교통부 실거래가, 활용승인 후 활성)
