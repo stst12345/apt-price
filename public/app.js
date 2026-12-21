@@ -117,7 +117,7 @@ function filterComplexes(list, query, sido) {
   });
 }
 
-/** 차트 좌표 계산: trend(12개월) → 매매·전세 점 배열 (공유 y축 스케일) */
+/** 차트 좌표 계산: trend(월별) → 매매·전세 점 배열 (공유 y축 스케일, null은 빈 점으로) */
 function buildChartPoints(trend, width, height, pad) {
   const w = Number(width) || 640;
   const h = Number(height) || 260;
@@ -128,6 +128,7 @@ function buildChartPoints(trend, width, height, pad) {
   let max = -Infinity;
   rows.forEach(function (t) {
     ['sale', 'jeonse'].forEach(function (k) {
+      if (t[k] === null || t[k] === undefined) return;
       const v = Number(t[k]);
       if (isFinite(v)) { if (v < min) min = v; if (v > max) max = v; }
     });
@@ -142,7 +143,12 @@ function buildChartPoints(trend, width, height, pad) {
   const xAt = function (i) { return rows.length === 1 ? p.left + plotW / 2 : p.left + (plotW * i) / (rows.length - 1); };
   const yAt = function (v) { return p.top + plotH * (1 - (v - yMin) / (yMax - yMin)); };
   const build = function (key) {
-    return rows.map(function (t, i) { return { x: Math.round(xAt(i) * 10) / 10, y: Math.round(yAt(Number(t[key])) * 10) / 10, v: Number(t[key]) }; });
+    return rows.map(function (t, i) {
+      const raw = t[key];
+      const v = Number(raw);
+      if (raw === null || raw === undefined || !isFinite(v)) return { x: Math.round(xAt(i) * 10) / 10, y: null, v: null };
+      return { x: Math.round(xAt(i) * 10) / 10, y: Math.round(yAt(v) * 10) / 10, v: v };
+    });
   };
   return { sale: build('sale'), jeonse: build('jeonse'), min: yMin, max: yMax, plotW: plotW, plotH: plotH, pad: p };
 }
@@ -257,17 +263,13 @@ function initHomePage() {
       listEl.appendChild(p);
     } else {
       items.forEach(function (c) {
-        const ratio = calcRatio(c.sale, c.jeonse);
-        const level = riskLevel(ratio);
         const a = document.createElement('a');
         a.className = 'complex-card';
         a.href = '/c/' + encodeURIComponent(c.id);
         a.innerHTML =
           '<span class="complex-name">' + escapeHtml(c.name) + '</span>' +
-          '<span class="complex-loc">' + escapeHtml(c.sido + ' ' + c.sigungu + ' ' + c.dong) + ' · ' + escapeHtml(String(c.built)) + '년 · ' + formatNumber(c.households) + '세대</span>' +
-          '<span class="complex-prices"><span>매매 ' + escapeHtml(formatEok(c.sale)) + '</span><span>전세 ' + escapeHtml(formatEok(c.jeonse)) + '</span></span>' +
-          '<span class="complex-foot"><span class="ratio">전세가율 <strong>' + ratio + '%</strong></span>' +
-          '<span class="risk-badge ' + level + '">' + escapeHtml(riskLabel(level)) + '</span></span>';
+          '<span class="complex-loc">' + escapeHtml(c.sido + ' ' + c.sigungu + ' ' + c.dong) + ' · ' + escapeHtml(String(c.built)) + '년 · ' + formatNumber(c.households) + '세대 · 전용 ' + escapeHtml(String(c.area)) + '㎡</span>' +
+          '<span class="complex-foot"><span class="ratio">국토교통부 실거래가로 전세가율 보기 →</span></span>';
         listEl.appendChild(a);
       });
     }
@@ -438,11 +440,13 @@ function applyConfigBanner(cfg) {
   const data = getData();
   const live = Boolean(cfg && (cfg.dataMode === 'live' || cfg.rtmsActive));
   if (live) {
-    if (badge) { badge.textContent = (data.site && data.site.dataLiveLabel) || '실거래 데이터'; badge.classList.add('is-live'); }
+    if (badge) { badge.textContent = (data.site && data.site.dataLiveLabel) || '국토교통부 실거래가'; badge.classList.add('is-live'); }
     if (text) text.textContent = (data.site && data.site.dataLiveNotice) || '국토교통부 실거래가 API에서 불러온 최신 실거래입니다.';
     if (notice) notice.classList.add('is-live');
-  } else if (cfg && cfg.dataNotice) {
-    if (text) text.textContent = cfg.dataNotice;
+  } else {
+    if (badge) { badge.textContent = (data.site && data.site.dataModeLabel) || '샘플(예시) 데이터'; }
+    if (text) text.textContent = (cfg && cfg.dataNotice) || (data.site && data.site.dataNotice) || '';
+    if (notice) notice.classList.remove('is-live');
   }
 }
 
@@ -580,55 +584,151 @@ function initComplexPage() {
     return;
   }
 
-  drawTrendChart(c);
-
-  // 상세 API로 최신(또는 실거래) 값 보정 + 투표 집계
   apiFetch('/api/complex/' + encodeURIComponent(id)).then(function (res) {
-    if (!res || !res.ok) return;
-    applyComplexDetail(res);
-    if (res.votes) renderVotes(res.votes, loadMyVote(id));
-  }).catch(function () { /* 정적 샘플 값 유지 */ });
+    if (res && res.ok && res.price) {
+      applyComplexDetail(res);
+      if (res.votes) renderVotes(res.votes, loadMyVote(id));
+    } else {
+      applyComplexDetail(sampleResponseFrom(c));
+    }
+  }).catch(function () {
+    // API 불능 시 샘플(예시) 기준값으로 폴백 (화면에 샘플 배지 표시)
+    applyComplexDetail(sampleResponseFrom(c));
+  });
 
   loadVotesAndReviews(id);
-  loadConfigBanner();
   loadNews(c.name + ' ' + c.dong + ' 아파트');
   recordView(id);
   bindVoteButtons(id);
   bindReviewForm(id);
 }
 
+/** APT_DATA의 샘플 단지로 API 실패 시 폴백 응답을 만든다 */
+function sampleResponseFrom(c) {
+  const ratio = calcRatio(c.sale, c.jeonse);
+  const risk = riskLevel(ratio);
+  const trend = Array.isArray(c.trend) ? c.trend : [];
+  const change = function (key) {
+    if (trend.length < 2) return 0;
+    const a = Number(trend[0][key]);
+    const b = Number(trend[trend.length - 1][key]);
+    return a > 0 ? Math.round((b / a - 1) * 1000) / 10 : 0;
+  };
+  const site = getData().site || {};
+  return {
+    ok: true,
+    dataMode: 'sample',
+    price: {
+      sale: c.sale, jeonse: c.jeonse, ratio: ratio, risk: risk, riskLabel: riskLabel(risk),
+      saleChange12m: change('sale'), jeonseChange12m: change('jeonse'),
+      asOf: (trend.length ? trend[trend.length - 1].ym : '') || '', basis: '',
+    },
+    trend: trend,
+    deals: c.deals || { sale: [], jeonse: [] },
+    notice: site.dataNotice || '',
+  };
+}
+
 function applyComplexDetail(res) {
   if (!res || !res.ok || !res.price) return;
   const p = res.price;
-  const saleEl = document.getElementById('stat-sale');
-  const jeonseEl = document.getElementById('stat-jeonse');
-  const ratioEl = document.getElementById('stat-ratio');
-  const riskEl = document.getElementById('stat-risk');
-  const changeEl = document.getElementById('stat-change');
-  const changeSub = document.getElementById('stat-change-sub');
-  const marker = document.getElementById('complex-marker');
-  const desc = document.getElementById('risk-desc');
-  const risk = defaultRisk();
-  if (saleEl) saleEl.textContent = formatEok(p.sale);
-  if (jeonseEl) jeonseEl.textContent = formatEok(p.jeonse);
-  if (ratioEl) ratioEl.textContent = p.ratio + '%';
-  if (riskEl) { riskEl.textContent = riskLabel(p.risk); riskEl.className = 'risk-badge ' + p.risk; }
-  if (marker) marker.style.left = Math.max(0, Math.min(100, Number(p.ratio))) + '%';
-  if (desc) { desc.textContent = (risk.desc && risk.desc[p.risk]) || ''; desc.className = 'risk-desc ' + p.risk; }
-  if (changeEl && p.saleChange12m !== undefined) changeEl.textContent = (p.saleChange12m > 0 ? '+' : '') + p.saleChange12m + '%';
-  if (changeSub && p.jeonseChange12m !== undefined) changeSub.textContent = '전세 ' + (p.jeonseChange12m > 0 ? '+' : '') + p.jeonseChange12m + '%';
   const mode = res.dataMode === 'live' ? 'live' : 'sample';
-  applyConfigBanner({ dataMode: mode, dataNotice: res.notice, rtmsActive: mode === 'live' });
+  const site = getData().site || {};
+  const risk = defaultRisk();
+  const setText = function (id, text) { const el = document.getElementById(id); if (el) el.textContent = text; };
+  setText('stat-sale', formatEok(p.sale));
+  setText('stat-jeonse', formatEok(p.jeonse));
+  setText('stat-ratio', p.ratio + '%');
+  const level = riskLevel(p.ratio);
+  const riskEl = document.getElementById('stat-risk');
+  if (riskEl) { riskEl.textContent = riskLabel(level); riskEl.className = 'risk-badge ' + level; }
+  const marker = document.getElementById('complex-marker');
+  if (marker) marker.style.left = Math.max(0, Math.min(100, Number(p.ratio))) + '%';
+  const desc = document.getElementById('risk-desc');
+  if (desc) { desc.textContent = (risk.desc && risk.desc[level]) || ''; desc.className = 'risk-desc ' + level; }
+  const fmtChange = function (v) { const n = Number(v) || 0; return (n > 0 ? '+' : '') + n + '%'; };
+  setText('stat-change', fmtChange(p.saleChange12m));
+  setText('stat-change-sub', '전세 ' + fmtChange(p.jeonseChange12m));
+  const basisNote = mode === 'live' ? (p.basis ? ' · ' + p.basis : '') : '';
+  const basisText = '기준월 ' + (p.asOf || '–') + basisNote;
+  setText('stat-sale-delta', basisText);
+  setText('stat-jeonse-delta', basisText);
+  const trend = Array.isArray(res.trend) ? res.trend : [];
+  setText('trend-title', '최근 ' + Math.max(1, trend.length) + '개월 매매·전세 추이');
+  setText('trend-sub', (mode === 'live' ? '국토교통부 실거래가' : (site.dataModeLabel || '샘플(예시) 데이터')) + ' 기준 · ' + basisText);
+  drawTrendChart(trend);
+  renderTrendTable(trend);
+  const deals = res.deals || {};
+  renderDealRows('deals-sale-tbody', deals.sale || [], 'sale');
+  renderDealRows('deals-jeonse-tbody', deals.jeonse || [], 'jeonse');
+  ['deals-sale-tag', 'deals-jeonse-tag'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = mode === 'live' ? '국토교통부 실거래가' : '샘플'; el.className = mode === 'live' ? 'tag tag-live' : 'tag tag-sample'; }
+  });
+  applyConfigBanner({ dataMode: mode, dataNotice: res.notice });
 }
 
-/* ── 추이 차트 (SVG, 외부 라이브러리 0) ── */
-function drawTrendChart(c) {
+function renderTrendTable(trend) {
+  const tbody = document.getElementById('trend-tbody');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  if (!trend || !trend.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.textContent = '표시할 추이 데이터가 없습니다.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+  trend.forEach(function (t) {
+    const tr = document.createElement('tr');
+    const hasBoth = t.sale !== null && t.sale !== undefined && t.jeonse !== null && t.jeonse !== undefined;
+    const ratio = hasBoth ? calcRatio(t.sale, t.jeonse) : null;
+    [
+      String(t.ym || ''),
+      (t.sale === null || t.sale === undefined) ? '–' : formatEok(t.sale),
+      (t.jeonse === null || t.jeonse === undefined) ? '–' : formatEok(t.jeonse),
+      ratio === null ? '–' : ratio + '%'
+    ].forEach(function (val) { const td = document.createElement('td'); td.textContent = val; tr.appendChild(td); });
+    tbody.appendChild(tr);
+  });
+}
+
+function renderDealRows(tbodyId, deals) {
+  const tbody = document.getElementById(tbodyId);
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  if (!deals || !deals.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.textContent = '최근 거래 내역이 없습니다.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+  deals.forEach(function (d) {
+    const tr = document.createElement('tr');
+    [
+      String(d.date || ''),
+      formatEok(d.price),
+      (d.area !== undefined ? d.area : '–') + '㎡',
+      (d.floor !== undefined ? d.floor : '–') + '층'
+    ].forEach(function (val) { const td = document.createElement('td'); td.textContent = val; tr.appendChild(td); });
+    tbody.appendChild(tr);
+  });
+}
+
+/* ── 추이 차트 (SVG, 외부 라이브러리 0 · null 구간은 선을 끊는다) ── */
+function drawTrendChart(trend) {
   const svg = document.getElementById('trend-chart');
-  if (!svg || !c || !Array.isArray(c.trend) || !c.trend.length) return;
+  if (!svg) return;
+  const rows = Array.isArray(trend) ? trend : [];
+  if (!rows.length) { svg.innerHTML = ''; return; }
   const W = 640, H = 260;
-  const pts = buildChartPoints(c.trend, W, H);
+  const pts = buildChartPoints(rows, W, H);
   const p = pts.pad;
-  const rows = c.trend;
   let html = '';
   // 가로 그리드 4선
   for (let g = 0; g <= 4; g++) {
@@ -637,23 +737,35 @@ function drawTrendChart(c) {
     html += '<line x1="' + p.left + '" y1="' + y.toFixed(1) + '" x2="' + (W - p.right) + '" y2="' + y.toFixed(1) + '" stroke="#e2e8f0" stroke-width="1"/>';
     html += '<text x="' + (p.left - 8) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#64748b">' + escapeHtml(formatEokShort(val)) + '</text>';
   }
-  // x축 라벨 (격월)
+  // x축 라벨 (8개월 초과면 격월)
+  const step = rows.length > 8 ? 2 : 1;
   rows.forEach(function (t, i) {
-    if (i % 2 === 0 || i === rows.length - 1) {
+    if (i % step === 0 || i === rows.length - 1) {
       const x = pts.sale[i].x;
       const label = String(t.ym || '').slice(2).replace('-', '.');
       html += '<text x="' + x + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#64748b">' + escapeHtml(label) + '</text>';
     }
   });
-  const path = function (arr) {
-    return arr.map(function (pt, i) { return (i ? 'L' : 'M') + pt.x + ' ' + pt.y; }).join(' ');
+  const pathOf = function (arr) {
+    let d = '';
+    let pen = false;
+    arr.forEach(function (pt) {
+      if (pt.y === null) { pen = false; return; }
+      d += (pen ? 'L' : 'M') + pt.x + ' ' + pt.y + ' ';
+      pen = true;
+    });
+    return d.trim();
   };
-  html += '<path d="' + path(pts.sale) + '" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
-  html += '<path d="' + path(pts.jeonse) + '" fill="none" stroke="#0d9488" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
+  const salePath = pathOf(pts.sale);
+  const jeonsePath = pathOf(pts.jeonse);
+  if (salePath) html += '<path d="' + salePath + '" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
+  if (jeonsePath) html += '<path d="' + jeonsePath + '" fill="none" stroke="#0d9488" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
   pts.sale.forEach(function (pt) {
+    if (pt.y === null) return;
     html += '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="2.6" fill="#1d4ed8"><title>매매 ' + escapeHtml(formatEok(pt.v)) + '</title></circle>';
   });
   pts.jeonse.forEach(function (pt) {
+    if (pt.y === null) return;
     html += '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="2.6" fill="#0d9488"><title>전세 ' + escapeHtml(formatEok(pt.v)) + '</title></circle>';
   });
   svg.innerHTML = html;

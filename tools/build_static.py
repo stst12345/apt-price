@@ -129,6 +129,9 @@ def base_mapping() -> dict:
         "site.ogDescription": esc(SITE["site"]["ogDescription"]),
         "site.dataModeLabel": esc(SITE["site"]["dataModeLabel"]),
         "site.dataNotice": esc(SITE["site"]["dataNotice"]),
+        "site.dataLiveLabel": esc(SITE["site"]["dataLiveLabel"]),
+        "site.dataLiveNotice": esc(SITE["site"]["dataLiveNotice"]),
+        "site.dataLoadingNotice": esc(SITE["site"]["dataLoadingNotice"]),
         "ad.client": esc(ADS["client"]),
         "ad.top": esc(SLOTS["top"]),
         "ad.mid": esc(SLOTS["mid"]),
@@ -196,7 +199,7 @@ def complex_jsonld(c: dict) -> dict:
                 "@type": "WebPage",
                 "name": f"{c['name']} 실거래가·전세가율 ({c['sigungu']} {c['dong']})",
                 "url": url,
-                "description": f"{c['name']} 전세가율 {ratio_of(c['sale'], c['jeonse'])}% 샘플 기준값. 최근 12개월 매매·전세 추이와 거래 내역.",
+                "description": f"{c['name']}({c['location']})의 국토교통부 실거래가 기준 매매·전세 시세와 전세가율, 최근 추이, 익명 한줄평·투표.",
                 "inLanguage": "ko",
                 "isPartOf": {"@type": "WebSite", "name": SITE["site"]["brand"], "url": SITE_URL + "/"},
             },
@@ -240,15 +243,11 @@ def same_dong_html(c: dict) -> str:
         others = [x for x in COMPLEXES if x["sigungu"] == c["sigungu"] and x["id"] != c["id"]][:3]
     cards = []
     for x in others[:6]:
-        r = ratio_of(x["sale"], x["jeonse"])
-        rk = risk_of(r)
         cards.append(
             f'<a class="complex-card" href="/c/{esc(x["id"])}">'
             f'<span class="complex-name">{esc(x["name"])}</span>'
-            f'<span class="complex-loc">{esc(x["sigungu"])} {esc(x["dong"])}</span>'
-            f'<span class="complex-prices"><span>매매 {fmt_price(x["sale"])}</span><span>전세 {fmt_price(x["jeonse"])}</span></span>'
-            f'<span class="complex-foot"><span class="ratio">전세가율 <strong>{r}%</strong></span>'
-            f'<span class="risk-badge {rk}">{RISK["labels"][rk]}</span></span></a>'
+            f'<span class="complex-loc">{esc(x["sigungu"])} {esc(x["dong"])} · {x["built"]}년 · {x["households"]:,}세대 · 전용 {x["area"]}㎡</span>'
+            f'<span class="complex-foot"><span class="ratio">실거래 전세가율 보기 →</span></span></a>'
         )
     return "".join(cards)
 
@@ -264,11 +263,6 @@ def build_complexes():
     tpl = (TOOLS / "complex.template.html").read_text(encoding="utf-8")
     for c in COMPLEXES:
         mapping = base_mapping()
-        ratio = ratio_of(c["sale"], c["jeonse"])
-        rk = risk_of(ratio)
-        trend = c["trend"]
-        sale_chg = pct_change(trend[-1]["sale"], trend[0]["sale"])
-        jeonse_chg = pct_change(trend[-1]["jeonse"], trend[0]["jeonse"])
         mapping.update({
             "c.id": esc(c["id"]),
             "c.name": esc(c["name"]),
@@ -280,19 +274,6 @@ def build_complexes():
             "c.households": f"{c['households']:,}",
             "c.area": str(c["area"]),
             "c.asOf": esc(SAMPLE["asOf"]),
-            "c.saleText": fmt_price(c["sale"]),
-            "c.jeonseText": fmt_price(c["jeonse"]),
-            "c.ratio": f"{ratio}",
-            "c.riskClass": rk,
-            "c.riskLabel": RISK["labels"][rk],
-            "c.riskDesc": esc(RISK["desc"][rk]),
-            "c.saleChangeText": delta_text(sale_chg),
-            "c.jeonseChangeText": delta_text(jeonse_chg),
-            "c.saleDelta": esc(f"기준월 {SAMPLE['asOf']} 샘플 기준가"),
-            "c.jeonseDelta": esc(f"기준월 {SAMPLE['asOf']} 샘플 기준가"),
-            "c.trendRows": trend_rows(c),
-            "c.saleDealRows": deal_rows(c["deals"]["sale"]),
-            "c.jeonseDealRows": deal_rows(c["deals"]["jeonse"]),
             "c.sameDong": same_dong_html(c),
         })
         html = fill(tpl, mapping, complex_jsonld(c))

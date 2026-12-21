@@ -166,11 +166,13 @@ def main():
     api_clean = re.sub(r"^export\s+", "", api_clean, flags=re.M)
     exported = (
         "SITE_URL, ADSENSE_CLIENT, ADSENSE_SLOTS, RISK, RISK_LABELS, CHOICES, CACHE_TTL_SEC, LIMITS, "
+        "LIVE_TREND_MONTHS, RTMS_DAILY_BUDGET, RTMS_PAGE_ROWS, RTMS_MAX_PAGES, RECENT_MONTHS_FOR_AVG, "
         "SAMPLE_COMPLEXES, SAMPLE_AS_OF, SAMPLE_DISCLAIMER, "
         "REVIEW_MIN, REVIEW_MAX, NICK_MAX, BAD_WORDS, BAD_PATTERNS, VOTER_RE, PASSWORD_RE, LIVE_NOTICE, "
         "kstDayKey, round1, calcRatio, riskOf, pctChange, normalizeName, cleanText, textIsBanned, "
         "validateReview, normalizeChoice, validVoter, decodeEntities, cleanSearchText, "
-        "buildSampleEntry, buildSampleMap, filterSampleComplexes, parseRtmsPayload, buildLiveMap"
+        "buildSampleEntry, buildSampleMap, filterSampleComplexes, parseRtmsPayload, buildLiveMap, "
+        "kstYm, lastMonths, aggregateLiveComplex"
     )
     wrapped = "(function(){\n" + lib_clean + "\n" + api_clean + "\nreturn { " + exported + " };\n})()"
     fctx = quickjs.Context()
@@ -228,42 +230,81 @@ def main():
     check("서울 필터 수", fjs("F.filterSampleComplexes('','서울').length"), sum(1 for c in COMPLEXES if c["sido"] == "서울"))
     check("전체 수", fjs("F.filterSampleComplexes('','').length"), 36)
 
-    print("\n[10. RTMS 실거래 파서 · 실거래 맵 (승인 후 전환 경로)]")
+    print("\n[10. RTMS 실거래 파서 · 월별 맵 (실연동)]")
     err = fjs("F.parseRtmsPayload({OpenAPI_ServiceResponse:{cmmMsgHeader:{errMsg:'SERVICE_KEY_IS_NOT_REGISTERED_ERROR',returnAuthMsg:'등록되지 않은 서비스키',returnReasonCode:'30'}}})")
     check("RTMS 에러 ok", err["ok"], False)
     check_true("RTMS 에러 메시지", "등록되지 않은 서비스키" in err["error"] and "30" in err["error"], err.get("error", ""))
-    okp = fjs("F.parseRtmsPayload({response:{header:{resultCode:'0000',resultMsg:'NORMAL SERVICE.'},body:{items:{item:[{aptNm:'잠실엘스',dealAmount:'31,500',excluUseAr:'84.0',floor:'12',dealYear:2026,dealMonth:12,dealDay:3}],totalCount:1}}}})")
-    check("RTMS 정상 ok", okp["ok"], True)
+    okp = fjs("F.parseRtmsPayload({response:{header:{resultCode:'000',resultMsg:'OK'},body:{items:{item:[{aptNm:'잠실엘스',dealAmount:'31,500',excluUseAr:'84.0',floor:'12',dealYear:2026,dealMonth:12,dealDay:3}],totalCount:1}}}})")
+    check("RTMS 정상 ok (resultCode 000)", okp["ok"], True)
     check("RTMS 정상 건수", len(okp["items"]), 1)
-    single = fjs("F.parseRtmsPayload({response:{header:{resultCode:'0000'},body:{items:{item:{aptNm:'은마',dealAmount:'21,000'}}}}})")
+    check("RTMS totalCount", okp["totalCount"], 1)
+    ok4 = fjs("F.parseRtmsPayload({response:{header:{resultCode:'0000',resultMsg:'NORMAL SERVICE.'},body:{items:{item:[]},totalCount:0}}})")
+    check("RTMS 0000도 허용", ok4["ok"], True)
+    single = fjs("F.parseRtmsPayload({response:{header:{resultCode:'000'},body:{items:{item:{aptNm:'은마',dealAmount:'21,000'}},totalCount:1}}})")
     check("RTMS 단건도 배열", len(single["items"]), 1)
-    empty = fjs("F.parseRtmsPayload({response:{header:{resultCode:'0000'},body:{items:''}}})")
+    empty = fjs("F.parseRtmsPayload({response:{header:{resultCode:'000'},body:{items:'',totalCount:0}}})")
     check("RTMS 빈 결과", empty["items"], [])
     badcode = fjs("F.parseRtmsPayload({response:{header:{resultCode:'99',resultMsg:'ERROR'},body:{}}})")
     check("RTMS 오류 코드", badcode["ok"], False)
+    check("RTMS 실거래 상수", [fjs("F.LIVE_TREND_MONTHS"), fjs("F.RECENT_MONTHS_FOR_AVG"), fjs("F.RTMS_DAILY_BUDGET")], [6, 3, 700])
+
+    print("\n[10b. 계약월 목록 · 월별 실거래 맵]")
+    check("lastMonths 6 (2026-12)", fjs("F.lastMonths('2026-12', 6)"), ["2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12"])
+    check("lastMonths 연도 넘기기", fjs("F.lastMonths('2026-02', 3)"), ["2025-12", "2026-01", "2026-02"])
+    check("kstYm", fjs("F.kstYm(Date.UTC(2026,11,20,15,0,0))"), "2026-12")
+    check("kstYm 월초", fjs("F.kstYm(Date.UTC(2026,11,31,14,59,59))"), "2026-12")
 
     live_map = fjs("""F.buildLiveMap('11710', [
       {aptNm:'잠실엘스', dealAmount:'31,500', excluUseAr:'84.0', floor:'12', dealYear:2026, dealMonth:12, dealDay:3},
       {aptNm:'잠실엘스', dealAmount:'32,000', excluUseAr:'84.9', floor:'21', dealYear:2026, dealMonth:12, dealDay:10},
+      {aptNm:'잠실엘스', dealAmount:'9,000', excluUseAr:'41.5', floor:'2', dealYear:2026, dealMonth:12, dealDay:1},
       {aptNm:'리센츠', dealAmount:'30,000', excluUseAr:'84.99', floor:'5', dealYear:2026, dealMonth:12, dealDay:7}
     ], [
       {aptNm:'잠실엘스', deposit:'15,000', monthlyRent:'0', excluUseAr:'84.0', floor:'9', dealYear:2026, dealMonth:12, dealDay:4},
       {aptNm:'잠실엘스', deposit:'1,000', monthlyRent:'150', excluUseAr:'84.0', floor:'9', dealYear:2026, dealMonth:12, dealDay:5},
+      {aptNm:'잠실엘스', deposit:'14,000', monthlyRent:'0', excluUseAr:'59.9', floor:'3', dealYear:2026, dealMonth:12, dealDay:6},
       {aptNm:'리센츠', deposit:'15,500', monthlyRent:'0', excluUseAr:'84.99', floor:'11', dealYear:2026, dealMonth:12, dealDay:8}
     ], '2026-12')""")
     check("실거래 맵 2단지", sorted(live_map.keys()), ["jamsil-els", "jamsil-ricenz"])
     le = live_map["jamsil-els"]
-    check("실거래 mode", le["dataMode"], "live")
-    check("실거래 매매 평균", le["price"]["sale"], 31750)
-    check("실거래 전세 평균(월세 제외)", le["price"]["jeonse"], 15000)
-    check("실거래 전세가율", le["price"]["ratio"], 47.2)
-    check("실거래 신호등", le["price"]["risk"], "safe")
+    check("실거래 매매 평균(면적밴드 밖 41.5 제외)", le["sale"], 31750)
+    check("실거래 매매 건수", le["saleCount"], 2)
+    check("실거래 전세 평균(월세·면적밖 제외)", le["jeonse"], 15000)
+    check("실거래 전세 건수", le["jeonseCount"], 1)
     check("실거래 매매 거래 2건", len(le["deals"]["sale"]), 2)
     check("실거래 전세 거래 1건", len(le["deals"]["jeonse"]), 1)
-    check("실거래 거래일", le["deals"]["sale"][0]["date"], "2026-12-03")
-    check("실거래 거래가", le["deals"]["sale"][1]["price"], 32000)
-    check("실거래 추이 1점", len(le["trend"]), 1)
+    check("실거래 거래일 정렬(최신 먼저)", le["deals"]["sale"][0]["date"], "2026-12-10")
+    check("실거래 거래가", le["deals"]["sale"][0]["price"], 32000)
+    check("실거래 거래 면적", le["deals"]["sale"][0]["area"], 84.9)
+    check("리센츠 전세", live_map["jamsil-ricenz"]["jeonse"], 15500)
+    check("리센츠 매매", live_map["jamsil-ricenz"]["sale"], 30000)
     check("실거래 매칭 없음 → 빈 맵", fjs("F.buildLiveMap('11710', [], [], '2026-12')"), {})
+    partial = fjs("F.buildLiveMap('11710', [{aptNm:'잠실엘스', dealAmount:'31,500', excluUseAr:'84.0', floor:'12', dealYear:2026, dealMonth:10, dealDay:3}], [], '2026-10')")
+    check("매매만 있으면 jeonse null", partial["jamsil-els"]["jeonse"], None)
+
+    print("\n[10c. 월별 맵 합산 (최근 3개월 가중평균 · 추이 · 변동)]")
+    agg = fjs("""F.aggregateLiveComplex(F.SAMPLE_COMPLEXES.find(c=>c.id==='jamsil-els'),
+      ['2026-09','2026-10','2026-11','2026-12'], {
+        '2026-09': {'jamsil-els': {sale: 300000, jeonse: 150000, saleCount: 1, jeonseCount: 1, deals: {sale: [], jeonse: []}}},
+        '2026-10': {'jamsil-els': {sale: 310000, jeonse: null, saleCount: 2, jeonseCount: 0, deals: {sale: [{date:'2026-10-05', price:310000, area:84, floor:5, kind:'sale'}], jeonse: []}}},
+        '2026-11': {},
+        '2026-12': {'jamsil-els': {sale: 320000, jeonse: 160000, saleCount: 1, jeonseCount: 2, deals: {sale: [{date:'2026-12-03', price:320000, area:84, floor:9, kind:'sale'}], jeonse: [{date:'2026-12-04', price:160000, area:84, floor:3, kind:'jeonse'}]}}}
+      })""")
+    check("합산 mode", agg["dataMode"], "live")
+    check("합산 매매 가중평균", agg["price"]["sale"], 310000)
+    check("합산 전세 최근2개월 평균", agg["price"]["jeonse"], 156667)
+    check("합산 전세가율", agg["price"]["ratio"], 50.5)
+    check("합산 신호등", agg["price"]["risk"], "safe")
+    check("합산 기준월", agg["price"]["asOf"], "2026-12")
+    check_true("합산 basis 문구", "최근" in agg["price"]["basis"] and "평균" in agg["price"]["basis"])
+    check("합산 추이 3개월(전세 없는 달 포함)", [t["ym"] for t in agg["trend"]], ["2026-09", "2026-10", "2026-12"])
+    check("합산 추이 10월 전세 null", agg["trend"][1]["jeonse"], None)
+    check("합산 매매 변동", agg["price"]["saleChange12m"], 6.7)
+    check("합산 전세 변동", agg["price"]["jeonseChange12m"], 6.7)
+    check("합산 매매 거래 2건 최신순", [d["date"] for d in agg["deals"]["sale"]], ["2026-12-03", "2026-10-05"])
+    check("합산 전세 거래 1건", len(agg["deals"]["jeonse"]), 1)
+    check("매매만 있는 달만 있으면 null", fjs("F.aggregateLiveComplex(F.SAMPLE_COMPLEXES[0], ['2026-12'], {'2026-12': {'jamsil-els': {sale: 300000, jeonse: null, saleCount: 1, jeonseCount: 0}}})"), None)
+    check("매칭 없음이면 null", fjs("F.aggregateLiveComplex(F.SAMPLE_COMPLEXES[0], ['2026-12'], {})"), None)
 
     print("\n[11. 정적 HTML 슬롯 · SEO]")
     for path in [PUBLIC / "index.html", PUBLIC / "c" / "jamsil-els.html", PUBLIC / "c" / "juan-ssangyong.html"]:
@@ -289,8 +330,10 @@ def main():
     check("index related 2", idx_src.count("related-card"), 2)
     els_html = (PUBLIC / "c" / "jamsil-els.html").read_text(encoding="utf-8")
     check("단지 페이지 h1 1개", els_html.count("<h1") == 1, True)
-    check("단지 페이지 샘플 배지", "샘플(예시) 데이터" in els_html, True)
-    check("단지 페이지 dump 안내", "실제 국토교통부 실거래가가 아닌 샘플" in els_html, True)
+    check_true("단지 페이지 샘플 폴백 안내", "샘플(예시) 데이터" in els_html)
+    check_true("단지 페이지 실거래 표기", "국토교통부 실거래가" in els_html)
+    check_true("단지 페이지 렌더 타깃", all(x in els_html for x in ('id="stat-sale"', 'id="trend-tbody"', 'id="deals-sale-tbody"', 'id="deals-jeonse-tbody"')))
+    check_true("단지 페이지 메타에 샘플 수치 없음", "49.2%" not in els_html.split("<body")[0])
 
     print(f"\n=== test_functions_js: {passes} PASS / {len(fails)} FAIL ===")
     if fails:

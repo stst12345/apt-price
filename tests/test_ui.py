@@ -107,7 +107,7 @@ def main():
             page.click("#search-btn")
             page.wait_for_timeout(200)
             check("은마 1건", page.locator("#complex-list .complex-card").count(), 1)
-            check_true("은마 카드 60.5% 주의", "60.5%" in page.locator("#complex-list .complex-card").inner_text() and "주의" in page.locator("#complex-list .complex-card").inner_text())
+            check_true("은마 카드 링크", page.locator("#complex-list .complex-card").get_attribute("href") == "/c/eunma" and "은마" in page.locator("#complex-list .complex-card").inner_text())
             page.click("#search-status button")
 
             page.click("#quick-chips .chip[data-q='분당']")

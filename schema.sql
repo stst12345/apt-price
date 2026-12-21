@@ -74,3 +74,11 @@ CREATE TABLE IF NOT EXISTS rate_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rate_events_key ON rate_events(client_key, scope, created_at);
+
+-- 국토교통부 API 일일 호출 수 (무료 한도 방어: 하루 RTMS_DAILY_BUDGET건 상한)
+CREATE TABLE IF NOT EXISTS api_usage (
+  day TEXT NOT NULL,
+  api TEXT NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, api)
+);

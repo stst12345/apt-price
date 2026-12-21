@@ -147,6 +147,7 @@ p { margin: 0 0 .8em; }
 }
 .tag-sample { background: #fef3c7; color: #92400e; border: 1px solid #f5d08a; }
 .tag-mock { background: var(--brand-soft); color: var(--brand-2); border: 1px solid #c7d5ee; }
+.tag-live { background: #dcfce7; color: #047857; border: 1px solid #86efac; }
 
 /* ── 계산기 ── */
 .calc-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; }

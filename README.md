@@ -9,17 +9,20 @@
 - 스택: 정적 HTML/CSS/JS + Cloudflare Pages Functions(`/api/*`) + Cloudflare D1(`apt-price-db`)
 - 게시자: `ca-pub-3132562341790872` · 전용 광고 슬롯 3개 — 상단 디스플레이 `2898743924` / 중간 인아티클 `3936493420` / 하단 멀티플렉스 `6349711805`
 
-## ⚠️ 데이터 모드 (중요)
+## 데이터 (국토교통부 실거래가 실연동)
 
 | 모드 | 조건 | 화면 표시 |
 |---|---|---|
-| **샘플(예시) 데이터** (현재) | 국토교통부 실거래가 API 활용승인 전 | 주황 배지 "샘플(예시) 데이터" + 모든 금액 옆 `샘플` 태그 + 상세 안내 문구 |
-| **국토교통부 실거래가** (승인 후 자동 전환) | `DATA_GO_KR_API_KEY`가 `RTMSDataSvcAptTradeDev`·`RTMSDataSvcAptRent`에 승인되면 자동 | 초록 배지 + 시군구·계약월별 24시간 캐시 실거래 |
+| **국토교통부 실거래가** (기본) | `DATA_GO_KR_API_KEY`(활용승인 완료)로 `RTMSDataSvcAptTradeDev`·`RTMSDataSvcAptRent` 호출 성공 | 초록 배지 "국토교통부 실거래가" + `기준월 2026-12 · 최근 3개월 거래 평균` |
+| **샘플(예시) 데이터** (폴백) | API 실패·미설정·해당 단지 거래 없음 | 주황 배지 "샘플(예시) 데이터" + `sale/data.js` 샘플 기준값 |
 
-- 지금은 `DATA_GO_KR_API_KEY`(공공데이터포털 인증키)가 국세청 사업자 API에는 등록돼 있지만 **국토교통부 아파트 실거래가 API에는 활용신청이 안 돼 있어** `SERVICE_KEY_IS_NOT_REGISTERED_ERROR(코드 30)`가 돌아옵니다.
-  → data.go.kr 로그인 후 「국토교통부_아파트 매매 실거래가 상세 자료」·「국토교통부_아파트 전월세 실거래가 자료」에 활용신청(자동승인)하면 같은 키로 라이브 전환됩니다.
-- 승인 전까지 화면의 시세·거래 내역은 **샘플(예시)** 이며 실제 거래가가 아닙니다. 전세가율 계산기(모의계산)는 입력값을 브라우저에서만 계산합니다.
-- 앱은 실거래 경로(요청·파싱·매칭·D1 24시간 캐시·실패 시 샘플 폴백)를 미리 구현해 두었고, 실패 결과는 `live_status`에 기록한 뒤 24시간 동안 재시도하지 않습니다.
+- **수집·계산**: 최근 6개월(현재 월 포함)의 시군구·계약월별로 매매(`getRTMSDataSvcAptTradeDev`)·전월세(`getRTMSDataSvcAptRent`) 전체 페이지를 받아, 카탈로그 단지명 + 대표 전용면적 ±8% 밴드로 매칭한다. 전세는 `monthlyRent = 0`인 전세 거래만 사용한다.
+  - **시세**: 최근 3개월 거래를 건수 가중 평균 → 전세가율·신호등. **추이**: 월별 평균(매매/전세, 없는 달은 null) 6개월.
+  - **캐싱**: `price_cache`에 `시군구코드:계약월` 키로 **24시간 TTL**. 캐시 히트 시 RTMS 호출 0.
+  - **무료 한도 방어**: `api_usage(day, api, calls)`로 하루 RTMS 호출 상한 `RTMS_DAILY_BUDGET = 700`건(개발계정 1,000건/일 이내). 소진 시 샘플 캐시를 쓰지 않고 다음 날 재시도.
+  - **실패 폴백**: 실패는 `live_status`에 기록하고 24시간 쿨다운 뒤 재시도. 그동안 해당 단지는 샘플(예시) 데이터로 표시한다.
+- 샘플은 카탈로그(36개 단지 메타)와 폴백 값으로만 남아 있고, 화면·API는 `dataMode: live|sample`으로 항상 어느 쪽인지 명시한다.
+- 전세가율 계산기(모의계산)는 입력값을 브라우저에서만 계산합니다.
 
 ## 핵심 기능
 
@@ -40,7 +43,7 @@
 | GET | `/api/health` | `{ok, db, runtime}` |
 | GET | `/api/config` | 데이터 모드, 슬롯, 위험 기준, RTMS·Naver 설정 여부 |
 | GET | `/api/complexes?q=&sido=` | 샘플 단지 검색 |
-| GET | `/api/complex/{id}` | 단지 상세(+ `price_cache` 24h 캐시 hit 여부, 투표 집계) |
+| GET | `/api/complex/{id}` | 단지 상세(최근 6개월 실거래 합산 + `price_cache` 24h 캐시 hit·월별 상세 + 투표 집계) |
 | GET | `/api/popular` | 오늘/최근 7일 인기 단지·동네 |
 | GET | `/api/reviews?complex_id=` | 한줄평 목록 + 투표 집계 |
 | POST | `/api/reviews` | 한줄평 등록 (`complex_id, body, nickname?, password, website` 허니팟) |
@@ -54,7 +57,8 @@
 
 ## D1 테이블 (`apt-price-db`)
 
-- `price_cache(cache_key, sigungu_code, deal_ym, source, payload_json, fetched_at, expires_at)` — 시군구·계약월별 **24시간 캐싱**
+- `price_cache(cache_key, sigungu_code, deal_ym, source, payload_json, fetched_at, expires_at)` — 시군구·계약월별 **24시간 캐싱** (`rtms` 실거래 / `sample` 폴백)
+- `api_usage(day, api, calls)` — RTMS 일일 호출 수 (하루 700건 상한)
 - `live_status(id, last_attempt_at, last_ok_at, last_error, live_active)` — RTMS 연결 상태
 - `views_daily(day, complex_id, name, dong, sigungu, views)` — 오늘 많이 본 동네·단지
 - `reviews(id, complex_id, nickname, body, pw_hash, created_at, is_hidden)`
@@ -96,6 +100,6 @@ python3 local_server.py --port 8793 --fresh
 
 ## 상태 (2026-12-21)
 
-- Cloudflare Pages `apt-price` (Git 연결 `stst12345/apt-price`, 프로덕션 `main`, 빌드 명령 없음, 출력 `public`)
+- Cloudflare Pages `apt-price` (Git 연결 `stst12345/apt-price`, 프로덕션 `main`, 빌드 명령 없음, 출력 `public`) · https://apt.1yeol.com
 - D1 `apt-price-db` = `85fbca21-8e64-4d1b-a50b-e957282b6a40` · production secrets `DATA_GO_KR_API_KEY` · `NAVER_CLIENT_ID` · `NAVER_CLIENT_SECRET`
 - 커스텀 도메인 `apt.1yeol.com` (CNAME `apt` → `apt-price.pages.dev`, 프록시 켜짐)

@@ -16,6 +16,11 @@ export const RISK = { safeMax: 60, dangerMin: 80 };
 export const RISK_LABELS = { safe: '안전', caution: '주의', danger: '위험' };
 export const CHOICES = ['safe', 'caution', 'danger'];
 export const CACHE_TTL_SEC = 24 * 3600;
+export const LIVE_TREND_MONTHS = 6;
+export const RTMS_DAILY_BUDGET = 700;
+export const RTMS_PAGE_ROWS = 1000;
+export const RTMS_MAX_PAGES = 4;
+export const RECENT_MONTHS_FOR_AVG = 3;
 export const LIMITS = {
   review: { windowSec: 3600, max: 5 },
   vote: { windowSec: 3600, max: 30 },
@@ -39,7 +44,7 @@ export const BAD_PATTERNS = [
 ];
 export const VOTER_RE = /^[a-z0-9-]{8,64}$/i;
 export const PASSWORD_RE = /^\d{4}$/;
-export const LIVE_NOTICE = '국토교통부 아파트 매매·전월세 실거래가 API에서 최근 계약을 불러와 시군구·계약월별 24시간 캐싱한 값입니다.';
+const LIVE_NOTICE = '국토교통부 아파트 매매·전월세 실거래가 API에서 최근 계약을 불러와 시군구·계약월별 24시간 캐싱한 값입니다. 시세는 최근 3개월 거래 평균입니다.';
 
 const RTMS_TRADE_URL = 'https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev';
 const RTMS_RENT_URL = 'https://apis.data.go.kr/1613000/RTMSDataSvcAptRent/getRTMSDataSvcAptRent';
@@ -239,6 +244,8 @@ function parseAmount(v) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+export const RTMS_OK_CODES = ['000', '0000', '00'];
+
 export function parseRtmsPayload(data) {
   if (data && data.OpenAPI_ServiceResponse) {
     const h = data.OpenAPI_ServiceResponse.cmmMsgHeader || {};
@@ -246,24 +253,49 @@ export function parseRtmsPayload(data) {
     return { ok: false, error: (h.returnAuthMsg || h.errMsg || 'openapi_error') + code };
   }
   const resp = data && data.response;
-  if (!resp || !resp.header || resp.header.resultCode !== '0000') {
+  const code = resp && resp.header ? String(resp.header.resultCode) : '';
+  if (!resp || !resp.header || !RTMS_OK_CODES.includes(code)) {
     return { ok: false, error: (resp && resp.header && resp.header.resultMsg) || 'rtms_error' };
   }
-  const items = resp.body && resp.body.items ? resp.body.items.item : null;
+  const body = resp.body || {};
+  const items = body.items ? body.items.item : null;
   const list = Array.isArray(items) ? items : (items ? [items] : []);
-  return { ok: true, items: list };
+  const totalCount = Number(body.totalCount);
+  return { ok: true, items: list, totalCount: Number.isFinite(totalCount) ? totalCount : list.length };
 }
 
-async function fetchRtms(env, baseUrl, code, ym) {
+async function fetchRtmsPage(env, baseUrl, code, ym, pageNo) {
   const params = new URLSearchParams({
     serviceKey: env.DATA_GO_KR_API_KEY || '',
-    pageNo: '1', numOfRows: '1000', LAWD_CD: code, DEAL_YMD: ym, _type: 'json',
+    pageNo: String(pageNo), numOfRows: String(RTMS_PAGE_ROWS), LAWD_CD: code, DEAL_YMD: ym, _type: 'json',
   });
-  const res = await fetch(`${baseUrl}?${params.toString()}`, { headers: { Accept: 'application/json' } });
-  const text = await res.text();
-  let data;
-  try { data = JSON.parse(text); } catch (e) { return { ok: false, error: 'invalid_json' }; }
-  return parseRtmsPayload(data);
+  try {
+    const res = await fetch(`${baseUrl}?${params.toString()}`, { headers: { Accept: 'application/json' } });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (e) { return { ok: false, error: 'invalid_json', calls: 1 }; }
+    const parsed = parseRtmsPayload(data);
+    parsed.calls = 1;
+    return parsed;
+  } catch (e) {
+    return { ok: false, error: 'fetch_failed', calls: 1 };
+  }
+}
+
+/** 한 시군구·계약월의 전체 페이지를 가져온다 (numOfRows 1000, 최대 RTMS_MAX_PAGES 페이지). */
+export async function fetchRtmsAll(env, baseUrl, code, ym) {
+  const first = await fetchRtmsPage(env, baseUrl, code, ym, 1);
+  if (!first.ok) return { ok: false, error: first.error, items: [], calls: first.calls || 1 };
+  let items = first.items.slice();
+  let calls = first.calls || 1;
+  const pages = Math.min(RTMS_MAX_PAGES, Math.ceil((first.totalCount || items.length) / RTMS_PAGE_ROWS));
+  for (let p = 2; p <= pages; p++) {
+    const r = await fetchRtmsPage(env, baseUrl, code, ym, p);
+    calls += r.calls || 1;
+    if (!r.ok) break;
+    items = items.concat(r.items);
+  }
+  return { ok: true, items, calls, totalCount: first.totalCount };
 }
 
 function nameMatches(aptName, complexName) {
@@ -273,13 +305,19 @@ function nameMatches(aptName, complexName) {
   return a.includes(b) || (a.length >= 3 && b.includes(a));
 }
 
-/** 실거래/전월세 응답으로 시군구·계약월 단위 맵을 만든다 (샘플 단지명과 매칭되는 단지만). */
+/** 실거래/전월세 응답으로 시군구·계약월 단위 맵을 만든다 (카탈로그 단지명 + 대표 전용면적 ±8% 밴드 매칭). */
 export function buildLiveMap(sigunguCode, tradeItems, rentItems, ym) {
   const map = {};
+  const pad2 = (v, fallback) => String(v === undefined || v === null || v === '' ? fallback : v).padStart(2, '0');
   for (const c of SAMPLE_COMPLEXES) {
     if (c.sigungu_code !== sigunguCode) continue;
-    const trades = (tradeItems || []).filter((it) => nameMatches(it.aptNm, c.name));
-    const rentsAll = (rentItems || []).filter((it) => nameMatches(it.aptNm, c.name));
+    const band = Math.max(3, c.area * 0.08);
+    const inBand = (it) => {
+      const a = Number(it.excluUseAr);
+      return Number.isFinite(a) && Math.abs(a - c.area) <= band;
+    };
+    const trades = (tradeItems || []).filter((it) => nameMatches(it.aptNm, c.name) && inBand(it));
+    const rentsAll = (rentItems || []).filter((it) => nameMatches(it.aptNm, c.name) && inBand(it));
     const jeonse = rentsAll.filter((it) => {
       const mr = parseAmount(it.monthlyRent);
       return mr === null || mr === 0;
@@ -288,28 +326,78 @@ export function buildLiveMap(sigunguCode, tradeItems, rentItems, ym) {
     const jeonsePrices = jeonse.map((it) => parseAmount(it.deposit)).filter((v) => v !== null);
     if (!salePrices.length && !jeonsePrices.length) continue;
     const avg = (arr) => Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
-    const sale = salePrices.length ? avg(salePrices) : c.sale;
-    const jp = jeonsePrices.length ? avg(jeonsePrices) : c.jeonse;
-    const ratio = calcRatio(sale, jp);
-    const mkDeals = (arr, kind) => arr.slice(0, 10).map((it) => ({
-      date: `${String(it.dealYear || ym.slice(0, 4))}-${String(it.dealMonth || ym.slice(5, 7)).padStart(2, '0')}-${String(it.dealDay || '01').padStart(2, '0')}`,
+    const mkDeals = (arr, kind) => arr.map((it) => ({
+      date: `${it.dealYear || ym.slice(0, 4)}-${pad2(it.dealMonth, ym.slice(5, 7))}-${pad2(it.dealDay, '01')}`,
       price: parseAmount(kind === 'sale' ? it.dealAmount : it.deposit) || 0,
-      area: Number(it.excluUseAr) || c.area,
+      area: Math.round((Number(it.excluUseAr) || c.area) * 100) / 100,
       floor: Number(it.floor) || 0,
       kind,
-    }));
+    })).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
     map[c.id] = {
-      dataMode: 'live',
-      price: {
-        sale, jeonse: jp, ratio, risk: riskOf(ratio), riskLabel: RISK_LABELS[riskOf(ratio)] || '',
-        saleChange12m: null, jeonseChange12m: null, asOf: ym,
-      },
-      trend: [{ ym, sale, jeonse: jp }],
+      sale: salePrices.length ? avg(salePrices) : null,
+      jeonse: jeonsePrices.length ? avg(jeonsePrices) : null,
+      saleCount: salePrices.length,
+      jeonseCount: jeonsePrices.length,
       deals: { sale: mkDeals(trades, 'sale'), jeonse: mkDeals(jeonse, 'jeonse') },
-      source: 'rtms',
     };
   }
   return map;
+}
+
+// ── 계약월 목록·동시 실행 풀 ──
+
+export function kstYm(ms) {
+  return kstDayKey(ms).slice(0, 7);
+}
+
+export function lastMonths(endYm, n) {
+  const parts = String(endYm).split('-').map(Number);
+  let y = parts[0];
+  let m = parts[1];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    out.unshift(`${y}-${String(m).padStart(2, '0')}`);
+    m -= 1;
+    if (m === 0) { m = 12; y -= 1; }
+  }
+  return out;
+}
+
+export async function mapPool(items, fn, concurrency = 3) {
+  const out = new Array(items.length);
+  let idx = 0;
+  const size = Math.max(1, Math.min(concurrency, items.length));
+  const workers = [];
+  for (let w = 0; w < size; w++) {
+    workers.push((async () => {
+      for (;;) {
+        const i = idx++;
+        if (i >= items.length) return;
+        out[i] = await fn(items[i], i);
+      }
+    })());
+  }
+  await Promise.all(workers);
+  return out;
+}
+
+// ── 일일 API 호출 예산 (무료 한도 방어) ──
+
+async function getApiCalls(env, day) {
+  try {
+    const row = await env.DB.prepare('SELECT calls FROM api_usage WHERE day = ? AND api = ?').bind(day, 'rtms').first();
+    return row ? Number(row.calls) || 0 : 0;
+  } catch (e) { return 0; }
+}
+
+async function addApiCalls(env, day, n) {
+  if (!n) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO api_usage (day, api, calls) VALUES (?, 'rtms', ?)
+       ON CONFLICT(day, api) DO UPDATE SET calls = calls + excluded.calls`
+    ).bind(day, n).run();
+  } catch (e) { /* 예산 기록 실패 무시 */ }
 }
 
 async function readLiveStatus(env) {
@@ -335,8 +423,8 @@ async function writeLiveStatus(env, ok, error, nowMs) {
 
 /**
  * 시군구·계약월별 24시간 캐시 조회.
- * 캐시가 신선하면 그대로, 없으면 (a) RTMS 실거래 시도(승인·활성 시) → (b) 실패/미설정 시 샘플 맵 폴백.
- * 반환: { source:'rtms'|'sample', map, hit, fetchedAt, expiresAt }
+ * 캐시가 신선하면 그대로, 없으면 (a) RTMS 실거래 시도 → (b) 실패/미설정/일일 예산 초과 시 샘플 맵 폴백.
+ * 반환: { source:'rtms'|'sample'|'budget', map, hit, fetchedAt, expiresAt }
  */
 export async function getPriceMap(env, sigunguCode, ym, nowMs) {
   const key = `${sigunguCode}:${ym}`;
@@ -358,31 +446,105 @@ export async function getPriceMap(env, sigunguCode, ym, nowMs) {
     const st = await readLiveStatus(env);
     const lastAttempt = st.last_attempt_at ? Date.parse(st.last_attempt_at) : 0;
     const cooldownPassed = !lastAttempt || (nowMs - lastAttempt >= CACHE_TTL_SEC * 1000);
-    if (Number(st.live_active) === 1 || cooldownPassed) {
-      const trade = await fetchRtms(env, RTMS_TRADE_URL, sigunguCode, ym);
-      if (trade.ok) {
-        const rent = await fetchRtms(env, RTMS_RENT_URL, sigunguCode, ym);
-        if (rent.ok) {
-          const map = buildLiveMap(sigunguCode, trade.items, rent.items, ym);
-          if (Object.keys(map).length) {
+    const liveOn = Number(st.live_active) === 1;
+    if (liveOn || cooldownPassed) {
+      const day = kstDayKey(nowMs);
+      const used = await getApiCalls(env, day);
+      if (used < RTMS_DAILY_BUDGET) {
+        const trade = await fetchRtmsAll(env, RTMS_TRADE_URL, sigunguCode, ym);
+        let calls = trade.calls || 1;
+        if (trade.ok) {
+          const rent = await fetchRtmsAll(env, RTMS_RENT_URL, sigunguCode, ym);
+          calls += rent.calls || 1;
+          await addApiCalls(env, day, calls);
+          if (rent.ok) {
+            const map = buildLiveMap(sigunguCode, trade.items, rent.items, ym);
             const expiresAt = utcIso(nowMs + CACHE_TTL_SEC * 1000);
             await writeLiveStatus(env, true, null, nowMs);
             await savePriceCache(env, key, sigunguCode, ym, 'rtms', map, nowMs, expiresAt);
             return { source: 'rtms', map, hit: false, fetchedAt: utcIso(nowMs), expiresAt };
           }
+          await writeLiveStatus(env, false, rent.error, nowMs);
+        } else {
+          await addApiCalls(env, day, calls);
+          await writeLiveStatus(env, false, trade.error, nowMs);
         }
-        await writeLiveStatus(env, false, rent.ok ? 'no_matching_complex' : rent.error, nowMs);
       } else {
-        await writeLiveStatus(env, false, trade.error, nowMs);
+        // 일일 예산 소진: 샘플을 캐시에 쓰지 않고 비워 둔다(다음 날 다시 실거래 시도)
+        return { source: 'budget', map: {}, hit: false, fetchedAt: null, expiresAt: null };
       }
     }
   }
 
-  // 폴백: 샘플 맵 (명확히 source='sample'로 저장)
+  // 폴백: 샘플 맵 (명확히 source='sample'로 저장, 24시간 TTL)
   const map = buildSampleMap(sigunguCode);
   const expiresAt = utcIso(nowMs + CACHE_TTL_SEC * 1000);
   await savePriceCache(env, key, sigunguCode, ym, 'sample', map, nowMs, expiresAt);
   return { source: 'sample', map, hit: false, fetchedAt: utcIso(nowMs), expiresAt };
+}
+
+/**
+ * 월별 실거래 맵들을 합쳐 단지의 최신 전세가율·추이·거래를 만든다 (순수 함수, QuickJS 테스트).
+ * - 최근 RECENT_MONTHS_FOR_AVG개월 매매·전세 거래를 건수 가중 평균
+ * - 추이: 매매/전세가 있는 달만(null 허용)
+ * - 매매·전세 둘 다 있어야 live 성립(아니면 null → 호출부 샘플 폴백)
+ */
+export function aggregateLiveComplex(c, months, liveMapsByYm) {
+  const trend = [];
+  const saleSeries = [];
+  const jeonseSeries = [];
+  const saleDeals = [];
+  const jeonseDeals = [];
+  let latestYm = null;
+  for (const ym of months) {
+    const monthMap = liveMapsByYm[ym];
+    const e = monthMap ? monthMap[c.id] : null;
+    if (!e) continue;
+    const sale = (e.sale === null || e.sale === undefined) ? null : Number(e.sale);
+    const jeonse = (e.jeonse === null || e.jeonse === undefined) ? null : Number(e.jeonse);
+    if (sale === null && jeonse === null) continue;
+    trend.push({ ym, sale, jeonse });
+    if (sale !== null) saleSeries.push({ ym, v: sale, n: Math.max(1, Number(e.saleCount) || 1) });
+    if (jeonse !== null) jeonseSeries.push({ ym, v: jeonse, n: Math.max(1, Number(e.jeonseCount) || 1) });
+    if (e.deals) {
+      if (Array.isArray(e.deals.sale)) saleDeals.push(...e.deals.sale);
+      if (Array.isArray(e.deals.jeonse)) jeonseDeals.push(...e.deals.jeonse);
+    }
+    latestYm = ym;
+  }
+  if (!saleSeries.length || !jeonseSeries.length) return null;
+  const recent = (arr) => arr.slice(-RECENT_MONTHS_FOR_AVG);
+  const wavg = (arr) => Math.round(arr.reduce((a, x) => a + x.v * x.n, 0) / arr.reduce((a, x) => a + x.n, 0));
+  const sale = wavg(recent(saleSeries));
+  const jeonse = wavg(recent(jeonseSeries));
+  const ratio = calcRatio(sale, jeonse);
+  const risk = riskOf(ratio);
+  const s0 = saleSeries[0];
+  const s1 = saleSeries[saleSeries.length - 1];
+  const j0 = jeonseSeries[0];
+  const j1 = jeonseSeries[jeonseSeries.length - 1];
+  const uniqDeals = (arr) => {
+    const seen = new Set();
+    const out = [];
+    for (const d of arr.slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))) {
+      const k = `${d.date}|${d.price}|${d.area}|${d.floor}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(d);
+      if (out.length >= 5) break;
+    }
+    return out;
+  };
+  return {
+    dataMode: 'live',
+    price: {
+      sale, jeonse, ratio, risk, riskLabel: RISK_LABELS[risk] || '',
+      saleChange12m: pctChange(s1.v, s0.v), jeonseChange12m: pctChange(j1.v, j0.v),
+      asOf: latestYm, basis: `최근 ${recent(saleSeries).length}개월 거래 평균`,
+    },
+    trend,
+    deals: { sale: uniqDeals(saleDeals), jeonse: uniqDeals(jeonseDeals) },
+  };
 }
 
 async function savePriceCache(env, key, sigunguCode, ym, source, map, nowMs, expiresAt) {
@@ -455,20 +617,23 @@ async function handleHealth(env) {
 
 async function handleConfig(env) {
   const st = await readLiveStatus(env);
+  const rtmsConfigured = Boolean(env.DATA_GO_KR_API_KEY);
   const liveActive = Number(st.live_active) === 1;
+  // 키가 있고 마지막 시도가 실패하지 않았으면 실거래 모드로 안내(첫 단지 조회 전에도 올바른 배지 표시)
+  const liveMode = rtmsConfigured && (liveActive || !st.last_error);
   return json({
     ok: true,
     siteUrl: SITE_URL,
-    dataMode: liveActive ? 'live' : 'sample',
-    dataModeLabel: liveActive ? '국토교통부 실거래가' : '샘플(예시) 데이터',
-    dataNotice: liveActive ? LIVE_NOTICE : SAMPLE_DISCLAIMER,
-    rtmsConfigured: Boolean(env.DATA_GO_KR_API_KEY),
+    dataMode: liveMode ? 'live' : 'sample',
+    dataModeLabel: liveMode ? '국토교통부 실거래가' : '샘플(예시) 데이터',
+    dataNotice: liveMode ? LIVE_NOTICE : SAMPLE_DISCLAIMER,
+    rtmsConfigured,
     rtmsActive: liveActive,
     rtmsLastError: st.last_error || null,
     naverConfigured: Boolean(env.NAVER_CLIENT_ID && env.NAVER_CLIENT_SECRET),
     adsense: { enabled: ADSENSE_ENABLED, client: ADSENSE_CLIENT, slots: ADSENSE_SLOTS },
     thresholds: RISK,
-    asOf: SAMPLE_AS_OF,
+    asOf: kstYm(Date.now()),
   });
 }
 
@@ -483,17 +648,32 @@ async function handleComplex(env, id) {
   const c = COMPLEX_BY_ID.get(id);
   if (!c) return jsonError(404, 'not_found', '단지를 찾을 수 없습니다.');
   const nowMs = Date.now();
-  const ym = SAMPLE_AS_OF;
-  const pm = await getPriceMap(env, c.sigungu_code, ym, nowMs);
-  let entry = pm.map[id];
-  let source = pm.source;
-  if (!entry) {
-    entry = buildSampleEntry(c);
-    source = 'sample';
-  }
+  const months = lastMonths(kstYm(nowMs), LIVE_TREND_MONTHS);
+  const results = await mapPool(months, (ym) => getPriceMap(env, c.sigungu_code, ym, nowMs), 3);
+  const liveMaps = {};
+  const cacheRows = [];
+  let hits = 0;
+  let misses = 0;
+  let budgetHit = false;
+  let minExpires = null;
+  let maxFetched = null;
+  results.forEach((r, i) => {
+    const ym = months[i];
+    cacheRows.push({ ym, source: r.source, hit: Boolean(r.hit), expiresAt: r.expiresAt || null });
+    if (r.source === 'rtms') liveMaps[ym] = r.map || {};
+    if (r.source === 'budget') budgetHit = true;
+    if (r.source === 'rtms' || r.source === 'sample') {
+      if (r.hit) hits += 1; else misses += 1;
+    }
+    if (r.expiresAt && (!minExpires || Date.parse(r.expiresAt) < Date.parse(minExpires))) minExpires = r.expiresAt;
+    if (r.fetchedAt && (!maxFetched || Date.parse(r.fetchedAt) > Date.parse(maxFetched))) maxFetched = r.fetchedAt;
+  });
+
+  const live = aggregateLiveComplex(c, months, liveMaps);
+  const entry = live || buildSampleEntry(c);
+  const dataMode = live ? 'live' : 'sample';
   const votes = await loadVoteCounts(env, id);
   const st = await readLiveStatus(env);
-  const dataMode = source === 'rtms' ? 'live' : 'sample';
   return json({
     ok: true,
     id: c.id,
@@ -506,12 +686,17 @@ async function handleComplex(env, id) {
     deals: entry.deals || { sale: [], jeonse: [] },
     votes,
     cache: {
-      hit: Boolean(pm.hit),
-      key: `${c.sigungu_code}:${ym}`,
-      source,
-      fetchedAt: pm.fetchedAt,
-      expiresAt: pm.expiresAt,
+      hit: hits > 0 && misses === 0,
+      key: `${c.sigungu_code}:${months[months.length - 1]}`,
+      months: months.length,
+      hits,
+      misses,
+      source: dataMode === 'live' ? 'rtms' : 'sample',
+      budgetExhausted: budgetHit,
+      fetchedAt: maxFetched,
+      expiresAt: minExpires,
       ttlSec: CACHE_TTL_SEC,
+      monthsDetail: cacheRows,
     },
     live: {
       configured: Boolean(env.DATA_GO_KR_API_KEY),

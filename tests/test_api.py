@@ -398,7 +398,7 @@ def main():
         check_true("단지 페이지 전세가율", "49.2%" in text)
         code, ctype, text = http(base, "/c/juan-ssangyong")
         check("위험 단지 페이지 200", code, 200)
-        check_true("위험 표시", "82.4%" in text and ">위험<" in text)
+        check_true("위험 단지 렌더 타깃", 'data-complex-id="juan-ssangyong"' in text and 'id="stat-ratio">–<' in text)
         code, ctype, text = http(base, "/privacy")
         check("privacy 200", code, 200)
         code, ctype, text = http(base, "/robots.txt")
