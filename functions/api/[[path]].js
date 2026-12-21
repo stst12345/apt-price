@@ -644,11 +644,22 @@ async function handleComplexes(url) {
   return json({ ok: true, dataMode: 'sample', count: items.length, items });
 }
 
-async function handleComplex(env, id) {
+async function handleComplex(env, id, debug = false) {
   const c = COMPLEX_BY_ID.get(id);
   if (!c) return jsonError(404, 'not_found', '단지를 찾을 수 없습니다.');
   const nowMs = Date.now();
   const months = lastMonths(kstYm(nowMs), LIVE_TREND_MONTHS);
+  let debugInfo = null;
+  if (debug) {
+    const ym = months[months.length - 1];
+    const tr = await fetchRtmsAll(env, RTMS_TRADE_URL, c.sigungu_code, ym);
+    const rn = await fetchRtmsAll(env, RTMS_RENT_URL, c.sigungu_code, ym);
+    debugInfo = {
+      ym, trade: { ok: tr.ok, error: tr.error || null, totalCount: tr.totalCount, items: (tr.items || []).length, sample: (tr.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, dealAmount: x.dealAmount })) },
+      rent: { ok: rn.ok, error: rn.error || null, totalCount: rn.totalCount, items: (rn.items || []).length, sample: (rn.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, deposit: x.deposit, monthlyRent: x.monthlyRent })) },
+      buildKeys: Object.keys(buildLiveMap(c.sigungu_code, tr.items || [], rn.items || [], ym)),
+    };
+  }
   const results = await mapPool(months, (ym) => getPriceMap(env, c.sigungu_code, ym, nowMs), 3);
   const liveMaps = {};
   const cacheRows = [];
@@ -703,6 +714,7 @@ async function handleComplex(env, id) {
       active: Number(st.live_active) === 1,
       lastError: st.last_error || null,
     },
+    ...(debugInfo ? { debug: debugInfo } : {}),
   });
 }
 
@@ -966,7 +978,7 @@ export async function onRequest(context) {
       if (full === 'health') return await handleHealth(env);
       if (full === 'config') return await handleConfig(env);
       if (full === 'complexes') return await handleComplexes(url);
-      if (full.startsWith('complex/')) return await handleComplex(env, decodeURIComponent(full.slice('complex/'.length)));
+      if (full.startsWith('complex/')) return await handleComplex(env, decodeURIComponent(full.slice('complex/'.length)), url.searchParams.get('debug') === '1');
       if (full === 'news') return await handleNews(request, env, url);
       if (full === 'popular') return await handlePopular(env);
       if (full === 'reviews') return await handleReviewsList(env, url);
