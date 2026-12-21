@@ -1,0 +1,13 @@
+name = "apt-price"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "public"
+
+# Cloudflare D1 바인딩 — Cloudflare에서 apt-price-db 생성 후 database_id를 교체한다.
+[[d1_databases]]
+binding = "DB"
+database_name = "apt-price-db"
+database_id = "REPLACE_WITH_APT_PRICE_DB_ID"
+
+# 비밀값은 Pages production secret으로만 둔다(저장소·클라이언트에 없음):
+#   DATA_GO_KR_API_KEY (국토교통부 실거래가, 활용승인 후 활성)
+#   NAVER_CLIENT_ID, NAVER_CLIENT_SECRET (뉴스·블로그 보조 검색)

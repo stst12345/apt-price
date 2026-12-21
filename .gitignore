@@ -1,0 +1,8 @@
+local.db
+.dev.vars
+tmp/
+__pycache__/
+*.pyc
+tests/__pycache__/
+tools/__pycache__/
+screenshots/*.tmp
