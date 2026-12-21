@@ -93,3 +93,9 @@ python3 local_server.py --port 8793 --fresh
 ## 비밀값 (Cloudflare Pages production secrets)
 
 `DATA_GO_KR_API_KEY` · `NAVER_CLIENT_ID` · `NAVER_CLIENT_SECRET` — 저장소·클라이언트 코드에 없음(테스트로 검증).
+
+## 상태 (2026-12-21)
+
+- Cloudflare Pages `apt-price` (Git 연결 `stst12345/apt-price`, 프로덕션 `main`, 빌드 명령 없음, 출력 `public`)
+- D1 `apt-price-db` = `85fbca21-8e64-4d1b-a50b-e957282b6a40` · production secrets `DATA_GO_KR_API_KEY` · `NAVER_CLIENT_ID` · `NAVER_CLIENT_SECRET`
+- 커스텀 도메인 `apt.1yeol.com` (CNAME `apt` → `apt-price.pages.dev`, 프록시 켜짐)
