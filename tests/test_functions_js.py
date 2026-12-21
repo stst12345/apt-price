@@ -172,7 +172,7 @@ def main():
         "kstDayKey, round1, calcRatio, riskOf, pctChange, normalizeName, cleanText, textIsBanned, "
         "validateReview, normalizeChoice, validVoter, decodeEntities, cleanSearchText, "
         "buildSampleEntry, buildSampleMap, filterSampleComplexes, parseRtmsPayload, buildLiveMap, "
-        "kstYm, lastMonths, aggregateLiveComplex"
+        "kstYm, lastMonths, aggregateLiveComplex, rtmsDealYmd"
     )
     wrapped = "(function(){\n" + lib_clean + "\n" + api_clean + "\nreturn { " + exported + " };\n})()"
     fctx = quickjs.Context()
@@ -253,6 +253,9 @@ def main():
     check("lastMonths 연도 넘기기", fjs("F.lastMonths('2026-02', 3)"), ["2025-12", "2026-01", "2026-02"])
     check("kstYm", fjs("F.kstYm(Date.UTC(2026,11,20,15,0,0))"), "2026-12")
     check("kstYm 월초", fjs("F.kstYm(Date.UTC(2026,11,31,14,59,59))"), "2026-12")
+    check("rtmsDealYmd 2026-11 → 202611", fjs("F.rtmsDealYmd('2026-11')"), "202611")
+    check("rtmsDealYmd 202612 → 202612", fjs("F.rtmsDealYmd('202612')"), "202612")
+    check("rtmsDealYmd 공백·이상", fjs("F.rtmsDealYmd(' 2026-07 ')"), "202607")
 
     live_map = fjs("""F.buildLiveMap('11710', [
       {aptNm:'잠실엘스', dealAmount:'31,500', excluUseAr:'84.0', floor:'12', dealYear:2026, dealMonth:12, dealDay:3},

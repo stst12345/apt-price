@@ -264,10 +264,16 @@ export function parseRtmsPayload(data) {
   return { ok: true, items: list, totalCount: Number.isFinite(totalCount) ? totalCount : list.length };
 }
 
+export function rtmsDealYmd(ym) {
+  // RTMS DEAL_YMD는 'YYYYMM' 6자리 (하이픈 없음)
+  return String(ym === undefined || ym === null ? '' : ym).replace(/[^0-9]/g, '').slice(0, 6);
+}
+
 async function fetchRtmsPage(env, baseUrl, code, ym, pageNo) {
   const params = new URLSearchParams({
     serviceKey: env.DATA_GO_KR_API_KEY || '',
-    pageNo: String(pageNo), numOfRows: String(RTMS_PAGE_ROWS), LAWD_CD: code, DEAL_YMD: ym, _type: 'json',
+    pageNo: String(pageNo), numOfRows: String(RTMS_PAGE_ROWS), LAWD_CD: code,
+    DEAL_YMD: rtmsDealYmd(ym), _type: 'json',
   });
   try {
     const res = await fetch(`${baseUrl}?${params.toString()}`, { headers: { Accept: 'application/json' } });
@@ -644,18 +650,18 @@ async function handleComplexes(url) {
   return json({ ok: true, dataMode: 'sample', count: items.length, items });
 }
 
-async function handleComplex(env, id, debug = false) {
+async function handleComplex(env, id, debug = false, debugYm = '') {
   const c = COMPLEX_BY_ID.get(id);
   if (!c) return jsonError(404, 'not_found', '단지를 찾을 수 없습니다.');
   const nowMs = Date.now();
   const months = lastMonths(kstYm(nowMs), LIVE_TREND_MONTHS);
   let debugInfo = null;
   if (debug) {
-    const ym = months[months.length - 1];
+    const ym = /^\d{4}-\d{2}$/.test(debugYm) ? debugYm : months[months.length - 1];
     const tr = await fetchRtmsAll(env, RTMS_TRADE_URL, c.sigungu_code, ym);
     const rn = await fetchRtmsAll(env, RTMS_RENT_URL, c.sigungu_code, ym);
     debugInfo = {
-      ym, trade: { ok: tr.ok, error: tr.error || null, totalCount: tr.totalCount, items: (tr.items || []).length, sample: (tr.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, dealAmount: x.dealAmount })) },
+      ym, sigungu: c.sigungu_code, trade: { ok: tr.ok, error: tr.error || null, totalCount: tr.totalCount, items: (tr.items || []).length, sample: (tr.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, dealAmount: x.dealAmount })) },
       rent: { ok: rn.ok, error: rn.error || null, totalCount: rn.totalCount, items: (rn.items || []).length, sample: (rn.items || []).slice(0, 2).map((x) => ({ aptNm: x.aptNm, excluUseAr: x.excluUseAr, deposit: x.deposit, monthlyRent: x.monthlyRent })) },
       buildKeys: Object.keys(buildLiveMap(c.sigungu_code, tr.items || [], rn.items || [], ym)),
     };
@@ -978,7 +984,7 @@ export async function onRequest(context) {
       if (full === 'health') return await handleHealth(env);
       if (full === 'config') return await handleConfig(env);
       if (full === 'complexes') return await handleComplexes(url);
-      if (full.startsWith('complex/')) return await handleComplex(env, decodeURIComponent(full.slice('complex/'.length)), url.searchParams.get('debug') === '1');
+      if (full.startsWith('complex/')) return await handleComplex(env, decodeURIComponent(full.slice('complex/'.length)), url.searchParams.get('debug') === '1', url.searchParams.get('ym') || '');
       if (full === 'news') return await handleNews(request, env, url);
       if (full === 'popular') return await handlePopular(env);
       if (full === 'reviews') return await handleReviewsList(env, url);
